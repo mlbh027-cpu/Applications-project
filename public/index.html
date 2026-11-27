@@ -1,1 +1,75 @@
 
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RASHD GAME BUILDER</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080d1c;color:white;font-family:Arial}
+header{text-align:center;padding:25px;background:#121c35}
+h1{color:#8295ff}
+main{max-width:700px;margin:auto;padding:18px}
+.card{background:#121c35;padding:18px;border-radius:15px;margin-bottom:16px}
+h2{color:#9eafff}
+input,textarea{width:100%;padding:13px;margin:8px 0;border-radius:9px;background:#091329;color:white;border:1px solid #465781}
+textarea{height:180px}
+button{width:100%;padding:14px;background:#5369ff;color:white;border:0;border-radius:10px;font-size:17px;margin-top:8px}
+#status{padding:14px;background:#091329;border-radius:10px;margin-top:12px}
+iframe{width:100%;height:250px;background:white;border:0;margin-top:10px}
+</style>
+</head>
+<body>
+<header>
+<h1>RASHD GAME BUILDER</h1>
+<p>منصة تحويل المشاريع إلى تطبيقات وألعاب</p>
+</header>
+<main>
+<div class="card">
+<h2>معلومات التطبيق</h2>
+<input id="name" placeholder="اسم التطبيق">
+<input id="icon" type="file" accept="image/*">
+<input id="background" type="file" accept="image/*">
+</div>
+<div class="card">
+<h2>رفع المشروع</h2>
+<input id="file" type="file" accept=".html,.htm,.zip">
+<textarea id="code" placeholder="أو ضع كود HTML هنا"></textarea>
+<button onclick="preview()">معاينة المشروع</button>
+<iframe id="view"></iframe>
+</div>
+<div class="card">
+<h2>إنشاء تطبيق APK</h2>
+<button onclick="build()">تحويل إلى APK</button>
+<div id="status">جاهز لاستقبال المشروع</div>
+<a id="download" hidden>تنزيل APK</a>
+</div>
+</main>
+<script>
+let project=null;
+document.getElementById('file').onchange=async e=>{
+project=e.target.files[0]||null;
+if(project&&/\.(html|htm)$/i.test(project.name)){
+document.getElementById('code').value=await project.text();
+}
+};
+function preview(){
+let code=document.getElementById('code').value;
+if(!code.trim()){alert('ضع كود HTML أولاً');return}
+document.getElementById('view').srcdoc=code;
+}
+async function build(){
+let status=document.getElementById('status');
+let name=document.getElementById('name').value.trim();
+let code=document.getElementById('code').value;
+if(!name||!code.trim()){
+alert('أدخل اسم التطبيق وكود HTML');
+return;
+}
+status.textContent='واجهة البرنامج جاهزة، ويلزم ربط خادم البناء لإنتاج APK.';
+}
+</script>
+</body>
+                                        </html>
+  
