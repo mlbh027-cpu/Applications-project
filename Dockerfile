@@ -1,9 +1,12 @@
-
 FROM gradle:8.7-jdk17
 
 USER root
 
-RUN apt-get update && apt-get install -y wget unzip \
+RUN apt-get update && apt-get install -y \
+    wget \
+    unzip \
+    nodejs \
+    npm \
     && rm -rf /var/lib/apt/lists/*
 
 ENV ANDROID_HOME=/opt/android-sdk
@@ -29,6 +32,7 @@ RUN sdkmanager \
 WORKDIR /app
 
 COPY package.json ./
+
 RUN npm install --omit=dev
 
 COPY server.js ./
