@@ -1,8 +1,7 @@
-
 {
-  "name": "rashd-build-server",
+  "name": "rashd-game-builder",
   "version": "1.0.0",
-  "description": "RASHD GAME BUILDER APK Build Server",
+  "description": "RASHD GAME BUILDER",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
