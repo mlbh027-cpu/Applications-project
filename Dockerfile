@@ -1,8 +1,8 @@
-
 FROM node:20-bookworm
 
 ENV ANDROID_HOME=/opt/android-sdk
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
+
 ENV PATH=$PATH:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools
 
 RUN apt-get update && apt-get install -y \
@@ -35,6 +35,7 @@ ENV PATH=$PATH:/opt/gradle-8.7/bin
 WORKDIR /app
 
 COPY package*.json ./
+
 RUN npm install
 
 COPY . .
