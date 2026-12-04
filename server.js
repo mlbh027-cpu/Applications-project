@@ -9,20 +9,21 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 
 const app = express();
-const run = promisify(execFile);
-
-const PORT = process.env.PORT || 3000;
-const UPLOAD_DIR = "/tmp/rashd-uploads";
-
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const execFileAsync = promisify(execFile);
 
 app.use(cors());
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "5mb" }));
+
+const PORT = process.env.PORT || 3000;
+const MAX_FILE_SIZE = 100 * 1024 * 1024;
+
+const uploadDir = path.join(os.tmpdir(), "rashd-uploads");
+fs.mkdirSync(uploadDir, { recursive: true });
 
 const upload = multer({
-  dest: UPLOAD_DIR,
+  dest: uploadDir,
   limits: {
-    fileSize: 20 * 1024 * 1024,
+    fileSize: MAX_FILE_SIZE,
     files: 2
   },
   fileFilter: (req, file, cb) => {
@@ -50,66 +51,129 @@ const upload = multer({
   }
 });
 
+let building = false;
+
 function safeName(value) {
   return String(value || "RASHD APP")
-    .replace(/[<>&"']/g, "")
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "")
     .trim()
     .slice(0, 40) || "RASHD APP";
 }
 
 function safeSlug(value) {
-  const slug = String(value || "")
+  const slug = String(value || "rashdapp")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "")
-    .slice(0, 15);
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 30);
 
-  const hash = crypto
-    .createHash("sha256")
-    .update(String(value))
-    .digest("hex")
-    .slice(0, 8);
-
-  return "app" + (slug || "rashd") + hash;
+  return slug || "rashdapp";
 }
 
-function removeFile(file) {
-  if (!file) return;
-
-  try {
-    fs.unlinkSync(file.path);
-  } catch (e) {}
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
-function makeProjectFiles(root, appName, packageId, hasIcon) {
-  const appDir = path.join(root, "app");
+async function writeFile(filePath, content) {
+  await fs.promises.mkdir(path.dirname(filePath), {
+    recursive: true
+  });
 
-  const mainDir = path.join(
-    appDir,
-    "src",
-    "main"
+  await fs.promises.writeFile(filePath, content);
+}
+
+async function prepareHtml(file, assetsDir) {
+  if (!file) {
+    throw new Error("لم يتم إرسال ملف المشروع");
+  }
+
+  const ext = path.extname(file.originalname).toLowerCase();
+
+  if (ext === ".html" || ext === ".htm") {
+    await fs.promises.copyFile(
+      file.path,
+      path.join(assetsDir, "index.html")
+    );
+    return;
+  }
+
+  if (ext !== ".zip") {
+    throw new Error("يجب رفع ملف HTML أو ZIP");
+  }
+
+  const { stdout } = await execFileAsync(
+    "unzip",
+    ["-Z1", file.path],
+    { maxBuffer: 10 * 1024 * 1024 }
   );
 
+  const entries = stdout.split(/\r?\n/).filter(Boolean);
+
+  if (entries.length > 3000) {
+    throw new Error("ملف ZIP يحتوي على عدد كبير جداً من الملفات");
+  }
+
+  for (const entry of entries) {
+    const normalized = path.posix.normalize(
+      entry.replace(/\\/g, "/")
+    );
+
+    if (
+      normalized.startsWith("/") ||
+      normalized === ".." ||
+      normalized.startsWith("../") ||
+      normalized.includes("/../")
+    ) {
+      throw new Error("ملف ZIP يحتوي على مسار غير آمن");
+    }
+  }
+
+  if (!entries.includes("index.html")) {
+    throw new Error(
+      "يجب وضع index.html في المجلد الرئيسي داخل ZIP"
+    );
+  }
+
+  await execFileAsync(
+    "unzip",
+    ["-q", file.path, "-d", assetsDir],
+    { maxBuffer: 10 * 1024 * 1024 }
+  );
+
+  const indexPath = path.join(assetsDir, "index.html");
+
+  if (!fs.existsSync(indexPath)) {
+    throw new Error("لم يتم العثور على index.html");
+  }
+}
+
+async function createAndroidProject(
+  projectDir,
+  appName,
+  packageId,
+  iconFile
+) {
+  const appDir = path.join(projectDir, "app");
+  const assetsDir = path.join(appDir, "src", "main", "assets");
   const javaDir = path.join(
-    mainDir,
+    appDir,
+    "src",
+    "main",
     "java",
     "com",
     "rashd",
     "builderapp"
   );
 
-  const assetsDir = path.join(mainDir, "assets");
-  const resourceDir = path.join(
-    mainDir,
-    "res",
-    "drawable-nodpi"
-  );
+  await fs.promises.mkdir(assetsDir, { recursive: true });
+  await fs.promises.mkdir(javaDir, { recursive: true });
 
-  fs.mkdirSync(javaDir, { recursive: true });
-  fs.mkdirSync(assetsDir, { recursive: true });
-  fs.mkdirSync(resourceDir, { recursive: true });
-
-  fs.writeFileSync(
-    path.join(root, "settings.gradle"),
+  await writeFile(
+    path.join(projectDir, "settings.gradle"),
     `pluginManagement {
     repositories {
         google()
@@ -126,30 +190,29 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RashdBuilder"
+rootProject.name = "RashdApp"
 include(":app")
 `
   );
 
-  fs.writeFileSync(
-    path.join(root, "build.gradle"),
+  await writeFile(
+    path.join(projectDir, "build.gradle"),
     `plugins {
     id 'com.android.application' version '8.5.2' apply false
 }
 `
   );
 
-  fs.writeFileSync(
-    path.join(root, "gradle.properties"),
-    `org.gradle.jvmargs=-Xmx768m -Dfile.encoding=UTF-8
-org.gradle.workers.max=1
+  await writeFile(
+    path.join(projectDir, "gradle.properties"),
+    `org.gradle.jvmargs=-Xmx768m -XX:MaxMetaspaceSize=384m
 org.gradle.parallel=false
-org.gradle.daemon=false
+org.gradle.caching=true
 android.useAndroidX=true
 `
   );
 
-  fs.writeFileSync(
+  await writeFile(
     path.join(appDir, "build.gradle"),
     `plugins {
     id 'com.android.application'
@@ -162,7 +225,7 @@ android {
     defaultConfig {
         applicationId '${packageId}'
         minSdk 23
-        targetSdk 28
+        targetSdk 35
         versionCode 1
         versionName '1.0'
     }
@@ -170,18 +233,16 @@ android {
 `
   );
 
-  const iconAttribute = hasIcon
-    ? 'android:icon="@drawable/icon"'
-    : 'android:icon="@android:drawable/sym_def_app_icon"';
-
-  const manifest = `<?xml version="1.0" encoding="utf-8"?>
+  await writeFile(
+    path.join(appDir, "src", "main", "AndroidManifest.xml"),
+    `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
-        android:label="${appName}"
-        ${iconAttribute}
+        android:allowBackup="true"
+        android:label="${escapeXml(appName)}"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
 
@@ -196,15 +257,13 @@ android {
 
         </activity>
     </application>
-
-</manifest>`;
-
-  fs.writeFileSync(
-    path.join(mainDir, "AndroidManifest.xml"),
-    manifest
+</manifest>
+`
   );
 
-  const javaCode = `package com.rashd.builderapp;
+  await writeFile(
+    path.join(javaDir, "MainActivity.java"),
+    `package com.rashd.builderapp;
 
 import android.app.Activity;
 import android.os.Bundle;
@@ -215,13 +274,11 @@ import android.webkit.WebChromeClient;
 
 public class MainActivity extends Activity {
 
-    private WebView webView;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        webView = new WebView(this);
+        WebView webView = new WebView(this);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -239,88 +296,69 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        super.onBackPressed();
     }
-}`;
-
-  fs.writeFileSync(
-    path.join(javaDir, "MainActivity.java"),
-    javaCode
-  );
-
-  return {
-    assetsDir,
-    resourceDir
-  };
 }
-
-async function prepareHtml(file, assetsDir) {
-  const extension = path.extname(file.originalname).toLowerCase();
-
-  if (extension === ".html" || extension === ".htm") {
-    fs.copyFileSync(
-      file.path,
-      path.join(assetsDir, "index.html")
-    );
-
-    return;
-  }
-
-  const result = await run(
-    "unzip",
-    ["-Z1", file.path],
-    { timeout: 30000 }
+`
   );
 
-  const entries = result.stdout
-    .split(/\r?\n/)
-    .filter(Boolean);
-
-  for (const entry of entries) {
-    const normalized = entry.replace(/\\/g, "/");
-
-    if (
-      normalized.startsWith("/") ||
-      /^[a-zA-Z]:/.test(normalized) ||
-      normalized.split("/").includes("..")
-    ) {
-      throw new Error("ملف ZIP يحتوي على مسار غير آمن");
-    }
-  }
-
-  await run(
-    "unzip",
-    ["-q", file.path, "-d", assetsDir],
-    { timeout: 60000 }
-  );
-
-  if (!fs.existsSync(path.join(assetsDir, "index.html"))) {
-    throw new Error(
-      "ضع index.html في المجلد الرئيسي داخل ZIP"
+  if (iconFile) {
+    const drawableDir = path.join(
+      appDir,
+      "src",
+      "main",
+      "res",
+      "drawable-nodpi"
     );
+
+    await fs.promises.mkdir(drawableDir, { recursive: true });
+
+    const iconPath = path.join(drawableDir, "icon.png");
+
+    await execFileAsync("convert", [
+      iconFile.path,
+      "-resize",
+      "512x512",
+      iconPath
+    ]);
+
+    const manifestPath = path.join(
+      appDir,
+      "src",
+      "main",
+      "AndroidManifest.xml"
+    );
+
+    let manifest = await fs.promises.readFile(
+      manifestPath,
+      "utf8"
+    );
+
+    manifest = manifest.replace(
+      'android:allowBackup="true"',
+      'android:allowBackup="true" android:icon="@drawable/icon"'
+    );
+
+    await fs.promises.writeFile(manifestPath, manifest);
   }
-  }
+
+  return assetsDir;
+}
 app.get("/", (req, res) => {
   res.json({
     name: "RASHD GAME BUILDER",
     status: "online",
-    engine: "Android APK Builder",
-    message: "Build server is running"
+    message: "Build server is running",
+    maxUploadMB: 100
   });
 });
 
 app.get("/health", (req, res) => {
   res.json({
     status: "ok",
-    engine: "ready"
+    maxUploadMB: 100
   });
 });
-
-let building = false;
 
 app.post(
   "/build",
@@ -329,103 +367,93 @@ app.post(
     { name: "icon", maxCount: 1 }
   ]),
   async (req, res) => {
-    const htmlFile = req.files?.file?.[0];
-    const iconFile = req.files?.icon?.[0];
-
-    let workDir;
-    let cleaned = false;
-
-    function cleanup() {
-      if (cleaned) return;
-      cleaned = true;
-
-      if (workDir) {
-        try {
-          fs.rmSync(workDir, {
-            recursive: true,
-            force: true
-          });
-        } catch (e) {}
-      }
-
-      removeFile(htmlFile);
-      removeFile(iconFile);
-    }
-
     if (building) {
-      cleanup();
-
       return res.status(429).json({
-        error: "هناك عملية بناء أخرى جارية. انتظر ثم حاول مجددًا."
-      });
-    }
-
-    if (!htmlFile) {
-      cleanup();
-
-      return res.status(400).json({
-        error: "لم يتم إرسال ملف HTML أو ZIP"
+        error: "يوجد تطبيق آخر قيد الإنشاء، حاول بعد قليل"
       });
     }
 
     building = true;
 
-    try {
-      const appName = safeName(req.body.appName);
-      const appType = req.body.appType === "game"
-        ? "GAME"
-        : "APP";
+    const projectId = crypto.randomBytes(8).toString("hex");
+    const projectDir = path.join(
+      os.tmpdir(),
+      "rashd-build-" + projectId
+    );
 
-      const packageId = "com.rashd.apps." +
-        safeSlug(appName);
+    const uploadedFiles = [
+      ...(req.files?.file || []),
+      ...(req.files?.icon || [])
+    ];
 
-      workDir = fs.mkdtempSync(
-        path.join(os.tmpdir(), "rashd-build-")
-      );
+    let downloadStarted = false;
 
-      const project = makeProjectFiles(
-        workDir,
-        appName,
-        packageId,
-        Boolean(iconFile)
-      );
+    async function cleanup() {
+      if (!building) return;
 
-      await prepareHtml(
-        htmlFile,
-        project.assetsDir
-      );
+      try {
+        await fs.promises.rm(projectDir, {
+          recursive: true,
+          force: true
+        });
 
-      if (iconFile) {
-        await run(
-          "convert",
-          [
-            iconFile.path,
-            "-strip",
-            "-resize", "512x512",
-            "-gravity", "center",
-            "-background", "none",
-            "-extent", "512x512",
-            path.join(project.resourceDir, "icon.png")
-          ],
-          { timeout: 30000 }
-        );
+        for (const file of uploadedFiles) {
+          await fs.promises.rm(file.path, {
+            force: true
+          });
+        }
+      } catch (error) {
+        console.error("Cleanup error:", error.message);
       }
 
-      console.log("Starting APK build:", appName);
+      building = false;
+    }
 
-      await run(
+    try {
+      const projectFile = req.files?.file?.[0];
+      const iconFile = req.files?.icon?.[0];
+
+      if (!projectFile) {
+        throw new Error("لم يتم إرسال ملف HTML أو ZIP");
+      }
+
+      const appName = safeName(req.body.appName);
+      const packageId = "com.rashd.apps." + safeSlug(appName);
+
+      const assetsDir = await createAndroidProject(
+        projectDir,
+        appName,
+        packageId,
+        iconFile
+      );
+
+      await prepareHtml(projectFile, assetsDir);
+
+      const appFolder = path.join(projectDir, "app");
+
+      console.log("Starting Android build:", appName);
+
+      const result = await execFileAsync(
         "gradle",
-        ["--no-daemon", "--max-workers=1", "assembleDebug"],
+        [
+          "--no-daemon",
+          "--max-workers=1",
+          "assembleDebug",
+          "--stacktrace"
+        ],
         {
-          cwd: workDir,
-          timeout: 600000,
-          maxBuffer: 10 * 1024 * 1024
+          cwd: projectDir,
+          timeout: 25 * 60 * 1000,
+          maxBuffer: 12 * 1024 * 1024
         }
       );
 
+      if (result.stdout) {
+        console.log(result.stdout);
+      }
+
       const apkPath = path.join(
-        workDir,
-        "app",
+        appFolder,
         "build",
         "outputs",
         "apk",
@@ -434,56 +462,69 @@ app.post(
       );
 
       if (!fs.existsSync(apkPath)) {
-        throw new Error("لم يتم العثور على ملف APK الناتج");
+        throw new Error("انتهى البناء ولكن لم يتم العثور على ملف APK");
       }
 
-      const outputName = "RASHD-" + appType + ".apk";
+      const downloadName = safeSlug(appName) + ".apk";
 
-      res.download(
-        apkPath,
-        outputName,
-        (error) => {
-          if (error) {
-            console.error("DOWNLOAD ERROR:", error.message);
+      downloadStarted = true;
+
+      res.download(apkPath, downloadName, async (error) => {
+        if (error) {
+          console.error("Download error:", error.message);
+
+          if (!res.headersSent) {
+            res.status(500).json({
+              error: "فشل إرسال ملف APK"
+            });
           }
-
-          cleanup();
         }
-      );
+
+        await cleanup();
+      });
 
     } catch (error) {
-      console.error("BUILD ERROR:", error.message);
-      console.error(error.stderr || error.stack || "");
-
-      cleanup();
+      console.error("BUILD ERROR:", error);
 
       if (!res.headersSent) {
         res.status(500).json({
-          error: error.message || "فشل بناء APK",
+          error: "فشل إنشاء التطبيق",
           details: String(
-            error.stderr || error.stack || ""
-          ).slice(-2500)
+            error.stderr || error.message || error
+          ).slice(0, 5000)
         });
       }
 
+      await cleanup();
+
     } finally {
-      building = false;
+      if (!downloadStarted) {
+        await cleanup();
+      }
     }
   }
 );
 
 app.use((error, req, res, next) => {
-  console.error("SERVER ERROR:", error.message);
+  console.error("SERVER ERROR:", error);
 
-  if (!res.headersSent) {
-    res.status(400).json({
-      error: error.message || "حدث خطأ في إرسال الملفات"
+  if (error instanceof multer.MulterError) {
+    if (error.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        error: "حجم الملف أكبر من الحد المسموح به وهو 100 ميجابايت"
+      });
+    }
+
+    return res.status(400).json({
+      error: error.message
     });
   }
+
+  res.status(400).json({
+    error: error.message || "حدث خطأ في استقبال الملفات"
+  });
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    "RASHD GAME BUILDER running on port " + PORT
-  );
+  console.log("RASHD GAME BUILDER server running on port " + PORT);
 });
